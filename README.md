@@ -1,36 +1,30 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Northstar Risk
 
-## Getting Started
+Portfolio risk workspace built with the Next.js App Router, Tailwind CSS, and Recharts.
 
-First, run the development server:
+## Run locally
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000. Sign-up stores a salted scrypt password hash in MySQL. Investor signup creates a linked `accounts` record with a generated `ACC-######` account number; manager signup does not create an investor account.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Environment
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Copy `.env.example` to `.env.local`, configure the MySQL connection, and set `SESSION_SECRET` to a unique random secret of at least 32 bytes.
 
-## Learn More
+After the supplied `create_table.sql` has created and seeded the trading tables, run `app/ignore/add_app_users.sql` once. It adds authentication without dropping existing trade data. Do not rerun the supplied seed script against a database containing data because its initial `DROP TABLE` statements are destructive.
 
-To learn more about Next.js, take a look at the following resources:
+## API
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- `POST /api/auth/signup` — create an investor or portfolio manager; investors receive an account number.
+- `POST /api/auth/login` — verify credentials and set the signed HTTP-only session cookie.
+- `POST /api/auth/logout` — clear the session.
+- `GET /api/profile` and `PUT /api/profile` — read or update the signed-in investor profile.
+- `GET /api/investments` — return trade statistics for the investor account in the session.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Investor statistics are derived from the five trade tables and show trade counts, asset classes, currencies, and recent trade notionals. Notionals remain in their trade currencies; the schema does not contain prices or daily valuations, so these are not represented as market value, VaR, or P&L.
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+For live portfolio-manager VaR data, set `DATABRICKS_VAR_METRICS_URL` to a server-side endpoint that accepts `accountNo`, `confidence`, and `horizon` query parameters, and set `DATABRICKS_TOKEN`. Without both values, the manager dashboard displays labeled sample data. The endpoint must return `totalPortfolioValue`, `diversifiedVar`, `standaloneVar`, `diversificationBenefit`, `assetClassVar` (array of `{ assetClass, value }`), and `history` (array of `{ date, var, pnl }`).
