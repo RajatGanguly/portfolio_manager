@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Northstar Risk | Portfolio intelligence",
+  title: "Ganguly Finance | Portfolio intelligence",
   description: "Portfolio risk intelligence for investment teams.",
 };
 

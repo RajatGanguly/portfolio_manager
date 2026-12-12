@@ -1,4 +1,4 @@
-# Northstar Risk
+# Ganguly Finance
 
 Portfolio risk workspace built with the Next.js App Router, Tailwind CSS, and Recharts.
 
@@ -9,13 +9,15 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000. Sign-up stores a salted scrypt password hash in MySQL. Investor signup creates a linked `accounts` record with a generated `ACC-######` account number; manager signup does not create an investor account.
+Open http://localhost:3000. Sign-up stores a salted scrypt password hash in SQLite. Investor signup creates a linked `accounts` record with a generated `ACC-######` account number; manager signup does not create an investor account.
 
 ## Environment
 
-Copy `.env.example` to `.env.local`, configure the MySQL connection, and set `SESSION_SECRET` to a unique random secret of at least 32 bytes.
+Copy `.env.example` to `.env.local` and set `SESSION_SECRET` to a unique random secret of at least 32 bytes. Local development uses `data/portfolio.db`, which is excluded from Git.
 
-After the supplied `create_table.sql` has created and seeded the trading tables, run `app/ignore/add_app_users.sql` once. It adds authentication without dropping existing trade data. Do not rerun the supplied seed script against a database containing data because its initial `DROP TABLE` statements are destructive.
+To copy the existing MySQL database, set the optional `MYSQL_SOURCE_*` connection variables in `.env.local` (or keep the existing `DB_*` values), then run `npm run db:migrate:mysql`. These settings are used by the one-time migration script only; the app itself does not connect to MySQL. The script copies every row from `accounts`, `app_users`, and all five trade tables into `data/portfolio.db`, preserving primary keys and password hashes. It does not modify or delete MySQL data. Do not rerun the supplied seed script against a database containing data because its initial `DROP TABLE` statements are destructive.
+
+For Vercel, provision a Turso/libSQL database and set `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, and `SESSION_SECRET` in Vercel project settings. Run the same migration command with the MySQL source variables and Turso target variables configured locally to copy the data to Turso. Vercel's local filesystem is ephemeral, so the local `.db` file is not suitable as a production database.
 
 ## API
 

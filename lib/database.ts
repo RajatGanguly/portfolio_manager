@@ -1,7 +1,9 @@
 import "server-only";
 
+import { mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
-import { createPool, type Pool, type RowDataPacket } from "mysql2/promise";
+import { createClient, type Client } from "@libsql/client";
 
 export type UserRole = "investor" | "manager";
 export type AppUser = { userId: number; email: string; role: UserRole; fullName: string; accountNumber: string | null };
@@ -16,14 +18,13 @@ export type InvestorStatistics = {
   recentTrades: { assetClass: string; description: string; tradeDate: string; amount: number; currency: string }[];
 };
 
-type UserRow = RowDataPacket & { user_id: number; email: string; role: "INVESTOR" | "PORTFOLIO_MANAGER"; password_hash: string; full_name: string; account_number: string | null };
-type ProfileRow = RowDataPacket & { userId: number; email: string; fullName: string; phone: string; currency: "INR" | "USD"; accountNumber: string; bookType: "TRADING" | "BANKING" };
-type ActivityRow = RowDataPacket & { assetClass: string; tradeCount: number; latestActivity: Date | string | null };
-type CurrencyRow = RowDataPacket & { currency: string };
-type TradeRow = RowDataPacket & { assetClass: string; description: string; tradeDate: Date | string; amount: number | string; currency: string };
+type UserRow = { user_id: number; email: string; role: "INVESTOR" | "PORTFOLIO_MANAGER"; password_hash: string; full_name: string; account_number: string | null };
+type ProfileRow = { userId: number; email: string; fullName: string; phone: string; currency: "INR" | "USD"; accountNumber: string; bookType: "TRADING" | "BANKING" };
+type ActivityRow = { assetClass: string; tradeCount: number; latestActivity: string | null };
+type TradeRow = { assetClass: string; description: string; tradeDate: string; amount: number; currency: string };
 
 declare global {
-  var northstarMysqlPool: Pool | undefined;
+  var northstarLibsqlClient: Client | undefined;
 }
 
 export class DatabaseError extends Error {
@@ -33,23 +34,19 @@ export class DatabaseError extends Error {
   }
 }
 
-export function getPool() {
-  if (globalThis.northstarMysqlPool) return globalThis.northstarMysqlPool;
-  const { DB_HOST, DB_USER, DB_PASSWORD, DB_NAME } = process.env;
-  if (!DB_HOST || !DB_USER || !DB_NAME) throw new DatabaseError("Configure DB_HOST, DB_USER, and DB_NAME before using the database.", 503);
-  const pool = createPool({
-    host: DB_HOST,
-    port: Number(process.env.DB_PORT ?? 3306),
-    user: DB_USER,
-    password: DB_PASSWORD ?? "",
-    database: DB_NAME,
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
-    decimalNumbers: true,
+export function getDatabase() {
+  if (globalThis.northstarLibsqlClient) return globalThis.northstarLibsqlClient;
+  const remoteUrl = process.env.TURSO_DATABASE_URL;
+  if (process.env.VERCEL && !remoteUrl) throw new DatabaseError("Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN for Vercel.", 503);
+  const localPath = resolve(process.cwd(), "data", "portfolio.db");
+  if (!remoteUrl) mkdirSync(resolve(process.cwd(), "data"), { recursive: true });
+  const client = createClient({
+    url: remoteUrl ?? `file:${localPath}`,
+    ...(process.env.TURSO_AUTH_TOKEN ? { authToken: process.env.TURSO_AUTH_TOKEN } : {}),
+    timeout: 5000,
   });
-  if (process.env.NODE_ENV !== "production") globalThis.northstarMysqlPool = pool;
-  return pool;
+  globalThis.northstarLibsqlClient = client;
+  return client;
 }
 
 function derivePassword(password: string, salt: Buffer) {
@@ -80,93 +77,104 @@ function normalizeUser(row: UserRow): AppUser {
 }
 
 export async function registerUser(input: { email: string; password: string; role: UserRole; fullName: string }) {
-  const pool = getPool();
+  const database = getDatabase();
   const passwordHash = await hashPassword(input.password);
-  const connection = await pool.getConnection();
-  try {
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const accountNumber = input.role === "investor" ? `ACC-${randomInt(100000, 1000000)}` : null;
-      try {
-        await connection.beginTransaction();
-        if (accountNumber) {
-          await connection.execute(
-            "INSERT INTO accounts (account_number, desk_name, base_currency, book_type) VALUES (?, ?, 'USD', 'TRADING')",
-            [accountNumber, input.fullName.slice(0, 50)],
-          );
-        }
-        const [result] = await connection.execute(
-          "INSERT INTO app_users (email, password_hash, role, full_name, account_number) VALUES (?, ?, ?, ?, ?)",
-          [input.email, passwordHash, input.role === "investor" ? "INVESTOR" : "PORTFOLIO_MANAGER", input.fullName, accountNumber],
-        );
-        await connection.commit();
-        return { userId: (result as { insertId: number }).insertId, email: input.email, role: input.role, fullName: input.fullName, accountNumber } satisfies AppUser;
-      } catch (error) {
-        await connection.rollback();
-        const mysqlError = error as { code?: string; message?: string };
-        if (mysqlError.code === "ER_DUP_ENTRY" && mysqlError.message?.includes("uq_app_users_email")) {
-          throw new DatabaseError("An account with this email already exists.", 409);
-        }
-        if (mysqlError.code === "ER_DUP_ENTRY" && attempt < 5) continue;
-        if (mysqlError.code === "ER_NO_SUCH_TABLE") throw new DatabaseError("Run app/ignore/add_app_users.sql after creating the portfolio_manager tables.", 503);
-        throw error;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const accountNumber = input.role === "investor" ? `ACC-${randomInt(100000, 1000000)}` : null;
+    const transaction = await database.transaction("write");
+    try {
+      if (accountNumber) {
+        await transaction.execute({
+          sql: "INSERT INTO accounts (account_number, desk_name, base_currency, book_type) VALUES (?, ?, 'USD', 'TRADING')",
+          args: [accountNumber, input.fullName.slice(0, 50)],
+        });
       }
+      const result = await transaction.execute({
+        sql: "INSERT INTO app_users (email, password_hash, role, full_name, account_number) VALUES (?, ?, ?, ?, ?)",
+        args: [input.email, passwordHash, input.role === "investor" ? "INVESTOR" : "PORTFOLIO_MANAGER", input.fullName, accountNumber],
+      });
+      await transaction.commit();
+      return { userId: Number(result.lastInsertRowid), email: input.email, role: input.role, fullName: input.fullName, accountNumber } satisfies AppUser;
+    } catch (error) {
+      await transaction.rollback();
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("app_users.email")) throw new DatabaseError("An account with this email already exists.", 409);
+      if (message.includes("accounts.account_number") && attempt < 5) continue;
+      if (message.toLowerCase().includes("no such table")) throw new DatabaseError("Run scripts/migrate-mysql-to-libsql.mjs to initialize the database.", 503);
+      throw error;
+    } finally {
+      transaction.close();
     }
-    throw new DatabaseError("Could not allocate a unique account number. Please retry.", 503);
-  } finally {
-    connection.release();
   }
+  throw new DatabaseError("Could not allocate a unique account number. Please retry.", 503);
 }
 
 export async function authenticateUser(email: string, password: string): Promise<AppUser | null> {
-  const [rows] = await getPool().execute<UserRow[]>(
-    "SELECT user_id, email, password_hash, role, full_name, account_number FROM app_users WHERE email = ? LIMIT 1",
-    [email],
-  );
+  const result = await getDatabase().execute({
+    sql: "SELECT user_id, email, password_hash, role, full_name, account_number FROM app_users WHERE email = ? LIMIT 1",
+    args: [email],
+  });
+  const rows = result.rows as unknown as UserRow[];
   const user = rows[0];
   if (!user || !(await passwordMatches(password, user.password_hash))) return null;
   return normalizeUser(user);
 }
 
 export async function getInvestorProfile(userId: number): Promise<InvestorProfile | null> {
-  const [rows] = await getPool().execute<ProfileRow[]>(
-    "SELECT u.user_id AS userId, u.email, u.full_name AS fullName, COALESCE(u.phone, '') AS phone, a.base_currency AS currency, a.account_number AS accountNumber, a.book_type AS bookType FROM app_users u JOIN accounts a ON a.account_number = u.account_number WHERE u.user_id = ? AND u.role = 'INVESTOR' LIMIT 1",
-    [userId],
-  );
-  return rows[0] ?? null;
+  const result = await getDatabase().execute({
+    sql: "SELECT u.user_id AS userId, u.email, u.full_name AS fullName, COALESCE(u.phone, '') AS phone, a.base_currency AS currency, a.account_number AS accountNumber, a.book_type AS bookType FROM app_users u JOIN accounts a ON a.account_number = u.account_number WHERE u.user_id = ? AND u.role = 'INVESTOR' LIMIT 1",
+    args: [userId],
+  });
+  const rows = result.rows as unknown as ProfileRow[];
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    userId: Number(row.userId),
+    email: String(row.email),
+    fullName: String(row.fullName),
+    phone: String(row.phone),
+    currency: row.currency,
+    accountNumber: String(row.accountNumber),
+    bookType: row.bookType,
+  };
 }
 
 export async function updateInvestorProfile(input: { userId: number; accountNumber: string; email: string; fullName: string; phone: string; currency: "INR" | "USD" }) {
-  const connection = await getPool().getConnection();
+  const transaction = await getDatabase().transaction("write");
   try {
-    await connection.beginTransaction();
-    const [result] = await connection.execute(
-      "UPDATE app_users SET email = ?, full_name = ?, phone = ? WHERE user_id = ? AND account_number = ? AND role = 'INVESTOR'",
-      [input.email, input.fullName, input.phone, input.userId, input.accountNumber],
-    );
-    if ((result as { affectedRows: number }).affectedRows !== 1) throw new DatabaseError("Investor account was not found.", 404);
-    await connection.execute("UPDATE accounts SET desk_name = ?, base_currency = ? WHERE account_number = ?", [input.fullName.slice(0, 50), input.currency, input.accountNumber]);
-    await connection.commit();
+    const result = await transaction.execute({
+      sql: "UPDATE app_users SET email = ?, full_name = ?, phone = ? WHERE user_id = ? AND account_number = ? AND role = 'INVESTOR'",
+      args: [input.email, input.fullName, input.phone, input.userId, input.accountNumber],
+    });
+    if (result.rowsAffected !== 1) throw new DatabaseError("Investor account was not found.", 404);
+    await transaction.execute({
+      sql: "UPDATE accounts SET desk_name = ?, base_currency = ? WHERE account_number = ?",
+      args: [input.fullName.slice(0, 50), input.currency, input.accountNumber],
+    });
+    await transaction.commit();
   } catch (error) {
-    await connection.rollback();
-    const mysqlError = error as { code?: string };
-    if (mysqlError.code === "ER_DUP_ENTRY") throw new DatabaseError("That email address is already in use.", 409);
+    await transaction.rollback();
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes("app_users.email")) throw new DatabaseError("That email address is already in use.", 409);
     throw error;
   } finally {
-    connection.release();
+    transaction.close();
   }
 }
 
-function formatDate(value: Date | string | null) {
+function formatDate(value: string | null) {
   if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
+  const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 }
 
 export async function getInvestorStatistics(accountNumber: string): Promise<InvestorStatistics | null> {
-  const pool = getPool();
-  const [accounts] = await pool.execute<(RowDataPacket & { account_number: string; base_currency: string; book_type: "TRADING" | "BANKING" })[]>(
-    "SELECT account_number, base_currency, book_type FROM accounts WHERE account_number = ? LIMIT 1", [accountNumber],
-  );
+  const database = getDatabase();
+  const accountResult = await database.execute({
+    sql: "SELECT account_number, base_currency, book_type FROM accounts WHERE account_number = ? LIMIT 1",
+    args: [accountNumber],
+  });
+  const accounts = accountResult.rows as unknown as { account_number: string; base_currency: string; book_type: "TRADING" | "BANKING" }[];
   const account = accounts[0];
   if (!account) return null;
 
@@ -178,26 +186,29 @@ export async function getInvestorStatistics(accountNumber: string): Promise<Inve
     UNION ALL SELECT 'Options', insert_time FROM oltp_options_trades WHERE account_number = ?
   ) trades GROUP BY assetClass ORDER BY tradeCount DESC`;
   const activityParams = [accountNumber, accountNumber, accountNumber, accountNumber, accountNumber];
-  const [activityRows] = await pool.execute<ActivityRow[]>(activitySql, activityParams);
+  const activityResult = await database.execute({ sql: activitySql, args: activityParams });
+  const activityRows = activityResult.rows as unknown as ActivityRow[];
 
   const currencySql = `SELECT currency FROM (
     SELECT currency FROM oltp_equity_trades WHERE account_number = ?
     UNION SELECT currency FROM oltp_fixed_income_trades WHERE account_number = ?
-    UNION SELECT SUBSTRING_INDEX(currency_pair, '/', 1) AS currency FROM oltp_fx_trades WHERE account_number = ?
-    UNION SELECT SUBSTRING_INDEX(currency_pair, '/', -1) AS currency FROM oltp_fx_trades WHERE account_number = ?
+    UNION SELECT substr(currency_pair, 1, instr(currency_pair, '/') - 1) AS currency FROM oltp_fx_trades WHERE account_number = ?
+    UNION SELECT substr(currency_pair, instr(currency_pair, '/') + 1) AS currency FROM oltp_fx_trades WHERE account_number = ?
     UNION SELECT currency FROM oltp_commodity_trades WHERE account_number = ?
     UNION SELECT currency FROM oltp_options_trades WHERE account_number = ?
   ) currencies ORDER BY currency`;
-  const [currencyRows] = await pool.execute<CurrencyRow[]>(currencySql, [...activityParams.slice(0, 2), accountNumber, accountNumber, accountNumber, accountNumber]);
+  const currencyResult = await database.execute({ sql: currencySql, args: [...activityParams.slice(0, 2), accountNumber, accountNumber, accountNumber, accountNumber] });
+  const currencyRows = currencyResult.rows as unknown as { currency: string }[];
 
   const recentSql = `SELECT assetClass, description, tradeDate, amount, currency FROM (
-    SELECT 'Equity' AS assetClass, CONCAT(ticker, ' · ', side) AS description, insert_time AS tradeDate, CAST(quantity * execution_price AS DECIMAL(20,2)) AS amount, currency FROM oltp_equity_trades WHERE account_number = ?
-    UNION ALL SELECT 'Fixed income', CONCAT(isin, ' · bond'), insert_time, CAST(notional_amount * clean_price / 100 AS DECIMAL(20,2)), currency FROM oltp_fixed_income_trades WHERE account_number = ?
-    UNION ALL SELECT 'Foreign exchange', CONCAT(currency_pair, ' · ', instrument_type), insert_time, CAST(base_notional AS DECIMAL(20,2)), LEFT(currency_pair, 3) FROM oltp_fx_trades WHERE account_number = ?
-    UNION ALL SELECT 'Commodities', CONCAT(commodity_code, ' · ', side), insert_time, CAST(lots * contract_multiplier * trade_price AS DECIMAL(20,2)), currency FROM oltp_commodity_trades WHERE account_number = ?
-    UNION ALL SELECT 'Options', CONCAT(underlying_asset, ' ', option_type, ' · ', side), insert_time, CAST(contracts * strike_price AS DECIMAL(20,2)), currency FROM oltp_options_trades WHERE account_number = ?
+    SELECT 'Equity' AS assetClass, ticker || ' · ' || side AS description, insert_time AS tradeDate, round(quantity * execution_price, 2) AS amount, currency FROM oltp_equity_trades WHERE account_number = ?
+    UNION ALL SELECT 'Fixed income', isin || ' · bond', insert_time, round(notional_amount * clean_price / 100, 2), currency FROM oltp_fixed_income_trades WHERE account_number = ?
+    UNION ALL SELECT 'Foreign exchange', currency_pair || ' · ' || instrument_type, insert_time, round(base_notional, 2), substr(currency_pair, 1, 3) FROM oltp_fx_trades WHERE account_number = ?
+    UNION ALL SELECT 'Commodities', commodity_code || ' · ' || side, insert_time, round(lots * contract_multiplier * trade_price, 2), currency FROM oltp_commodity_trades WHERE account_number = ?
+    UNION ALL SELECT 'Options', underlying_asset || ' ' || option_type || ' · ' || side, insert_time, round(contracts * strike_price, 2), currency FROM oltp_options_trades WHERE account_number = ?
   ) recent ORDER BY tradeDate DESC LIMIT 10`;
-  const [recentRows] = await pool.execute<TradeRow[]>(recentSql, activityParams);
+  const recentResult = await database.execute({ sql: recentSql, args: activityParams });
+  const recentRows = recentResult.rows as unknown as TradeRow[];
 
   const activityByAssetClass = activityRows.map((row) => ({ assetClass: row.assetClass, tradeCount: Number(row.tradeCount), latestActivity: formatDate(row.latestActivity) }));
   return {
