@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
 import { authenticateUser } from "@/lib/database";
 import { apiError } from "@/lib/api-response";
-import { writeSession } from "@/lib/session";
+import { assertSessionConfiguration, writeSession } from "@/lib/session";
 
 export async function POST(request: Request) {
   try {
+    try {
+      assertSessionConfiguration();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "SESSION_SECRET is not configured.";
+      return NextResponse.json({ error: `${reason} Configure it in Vercel and redeploy.` }, { status: 503 });
+    }
     const body = await request.json() as Record<string, unknown>;
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
     const password = typeof body.password === "string" ? body.password : "";

@@ -20,6 +20,10 @@ function getSecret() {
   return "northstar-local-demo-secret-change-before-deploy";
 }
 
+export function assertSessionConfiguration() {
+  getSecret();
+}
+
 function signature(value: string) {
   return createHmac("sha256", getSecret()).update(value).digest("base64url");
 }
@@ -34,7 +38,12 @@ export function readSessionToken(token: string | undefined, now: number): UserSe
   if (!token) return null;
   const [value, suppliedSignature] = token.split(".");
   if (!value || !suppliedSignature) return null;
-  const expected = Buffer.from(signature(value));
+  let expected: Buffer;
+  try {
+    expected = Buffer.from(signature(value));
+  } catch {
+    return null;
+  }
   const supplied = Buffer.from(suppliedSignature);
   if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return null;
   try {
