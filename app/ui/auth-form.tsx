@@ -12,9 +12,9 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const signup = mode === "signup";
   return <main className="auth-layout">
     <aside className="auth-aside">
-      <Link className="brand-mark" href="/login"><span className="brand-symbol"><Leaf size={18} /></span>Ganguly <span style={{ color: "#a8c0b5", fontWeight: 400 }}>Finance</span></Link>
-      <div className="auth-aside-copy"><span className="eyebrow" style={{ color: "#b3e3c9" }}>Portfolio intelligence</span><h1>Clarity for every market.</h1><p>Understand exposure, measure downside, and make portfolio decisions with confidence.</p><div className="auth-stat"><strong>95% / 99%</strong><span>confidence levels for every risk view</span></div></div>
-      <footer style={{ color: "#93ada1", fontSize: 11 }}>Ganguly Finance · Secure workspace</footer>
+      <Link className="brand-mark" href="/login"><span className="brand-symbol"><Leaf size={18} /></span>Ganguly <span style={{ color: "#aab8cd", fontWeight: 400 }}>Finance</span></Link>
+      <div className="auth-aside-copy"><span className="eyebrow" style={{ color: "#8bd1ae" }}>Portfolio intelligence</span><h1>Clarity for every market.</h1><p>Understand exposure, measure downside, and make portfolio decisions with confidence.</p><div className="auth-stat"><strong>95% / 99%</strong><span>confidence levels for every risk view</span></div></div>
+      <footer style={{ color: "#aab8cd", fontSize: 11 }}>Ganguly Finance · Secure workspace</footer>
     </aside>
     <section className="auth-main"><div className="auth-card">
       <span className="eyebrow">{signup ? "Get started" : "Welcome back"}</span><h2>{signup ? "Create your account" : "Sign in to Ganguly Finance"}</h2><p>{signup ? "Set up your portfolio risk workspace." : "Enter your details to continue to your workspace."}</p>
